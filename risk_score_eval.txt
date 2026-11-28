@@ -1,0 +1,14 @@
+Different scores:
+
+- Cable disruptions (Suspucious movements near cables)
+- Energy Disruption Score: Wind Farms, Oil Rigs, 
+- AIS switched off compared with Satellite images (Confidence score)
+- Low speed or uneconomic maneuvers
+- Ship to ship activity
+
+- Deviation from previous paths
+- First time visiting unusual regions
+
+- Difference in reported location vs Satellite location
+- Impossible maneuvers, sharp turns, small turns for big ships
+- Irrational: "Fishing" in bad weather

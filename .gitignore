@@ -1,0 +1,32 @@
+# Data: never committed
+dataset/
+data/dataset/
+
+# Sentinel-1 scenes, outputs, model weights
+*.SAFE/
+*.zip
+*.part
+*.tif
+*.pth
+weights/
+s1_out/
+
+# Claude
+CLAUDE.md
+.claude/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Secrets (Copernicus / GFW logins)
+.env
+
+# Editor and Windows clutter
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+*.stackdump

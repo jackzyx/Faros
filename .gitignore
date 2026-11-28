@@ -1,6 +1,10 @@
 # Data: never committed
 dataset/
+geoguard_data
 data/dataset/
+/geoguard_data/risk_scores.sqlite
+/geoguard_data/vessel_risk_scores.csv
+/geoguard_data/dark_radar_risk_scores.csv
 
 # Sentinel-1 scenes, outputs, model weights
 *.SAFE/

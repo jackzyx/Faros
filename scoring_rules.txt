@@ -88,6 +88,16 @@ Measure turn rate with valid AIS ROT or changes in true heading over time. Measu
 Calibrate each component to 0–100. A large vessel can score high for a modest heading change if the track implies an unusually tight turn for its size and speed. Treat isolated position jumps as track-quality flags. Use observed traffic to calibrate the thresholds. The IMO turning-circle criteria describe controlled trials.
 Source: https://wwwcdn.imo.org/localresources/en/KnowledgeCentre/IndexofIMOResolutions/MSCResolutions/MSC.137%2876%29.pdf
 
+Dark radar contact proximity
+
+Apply these two additional rules to unmatched radar contacts labelled as vessels. Use the acquisition time and location. Record detector confidence separately from the score and the quality of the mapped source.
+
+Radar cable proximity = 100 × max(0, 1 − mapped distance / buffer). Use the nearest mapped cable and a 2 km buffer for schematic telecom routes or 1 km for mapped power routes. Record the cable name and geometry quality.
+
+Critical infrastructure proximity uses the same formula with a 2 km buffer for offshore wind structures and 3 km for oil or gas structures. Report the strongest mapped match. Use Global Fishing Watch fixed structures observed by the detection date, with high or medium classification confidence. A zero means no structure in the available inventory was inside its buffer. Use Unavailable when the inventory or the required evidence is missing.
+
+These two scores measure proximity at a single radar observation. Assess cable-corridor activity, dwell, and AIS behaviour through the original vessel rules when track evidence is available.
+
 Rollout and validation
 
 Start with low speed, ship-to-ship activity, and implausible manoeuvres on the current AIS archive. Add cable scores where route geometry supports them and satellite comparisons where Sentinel-1 and AIS overlap. Enable historical scores where prior coverage is sufficient. Tune thresholds on earlier traffic and evaluate false positives on later held-out days. Show measurements alongside every score, such as “7.2 km outside the usual route for 43 minutes”.

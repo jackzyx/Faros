@@ -1,0 +1,93 @@
+GeoGuard vessel scoring rules
+=============================
+
+How to read the scores
+
+Each vessel gets seven independent anomaly scores on a 0–100 scale. A score of 0 means the rule found no anomaly or the event matches an explicit exemption. Use “Unavailable” when the required data, coverage, or history is insufficient. A score ranks evidence for review. Record confidence separately.
+
+Calculate scores for individual events or windows and keep the supporting measurements. For the vessel overview, show the highest event score in each category in the 24 hours preceding the selected replay time. Keep the event timestamp, duration, confidence, and reason. One event can trigger several scores. For example, the same slowdown can contribute to both cable proximity and inefficient movement.
+
+ramp(x, a, b) returns 0 when x is at or below a, 1 when x is at or above b, and (x - a) / (b - a) otherwise. All weights and numerical cutoffs below are starting values for calibration. Use observations from before the event to build historical baselines, and avoid treating long AIS gaps as observed movement.
+
+GeoGuard data checked
+
+The inspected ships_full.sqlite contained 30 daily AIS files covering 15 November to 14 December 2024. The archive includes position, speed over ground (SOG), course over ground (COG), true heading, rate of turn (ROT), navigational status, ship type, and dimensions where reported. It contains both ship type “Fishing” and navigational status “Engaged in fishing”. In the first 40,000 report rows, 4,497 vessel reports had the latter status. GeoGuard also has Global Fishing Watch Sentinel-1 radar detections and scene footprints.
+
+1. Cable proximity and activity
+
+Find continuously observed track segments inside a corridor around each mapped cable. Calculate:
+
+  Score = 100 × proximity × dwell × activity
+
+Scale proximity from 0 at the corridor edge towards 1 near the mapped route. Scale dwell from 0 to 1 as observed time inside the corridor increases. Set activity to the strongest of three 0–1 signals: unexpected slowing, repeated passes, or motion consistent with anchoring or bottom fishing. An ordinary crossing at normal transit speed should score low. Record the mapped cable, track-to-route distance, time inside the corridor, and activity signal.
+
+Use trustworthy route geometry for narrow corridors. GeoGuard’s Danish telecom routes are largely schematic, so use them for broader proximity alerts with lower confidence. Mark the score unavailable where route coverage or precision is inadequate. Confirm a cable disruption through an operator’s incident record.
+Source: https://www.iscpc.org/documents/?id=308
+
+2. Low speed or inefficient movement
+
+First apply the fishing rule:
+
+- If AIS status is consistently “Engaged in fishing” over the window, score 0 and label the window “Fishing activity”. AIS Class A status code 7 means “Engaged in fishing”.
+- If the vessel profile says “Fishing”, the activity status is missing or unknown, and the track matches the vessel’s usual fishing pattern, score 0 and label the window “Likely fishing”.
+- If a fishing vessel is clearly transiting, compare it with its own previous transits or comparable fishing vessels of similar size in the same area.
+- If a fishing vessel’s activity is unclear, mark the score unavailable and label it “Insufficient evidence”.
+- Split a window when a vessel switches between fishing and transit. Score the transit portion when it has enough observations. The exemption applies to this score.
+
+For a qualifying 30-minute window, compare median SOG with comparable vessels in the same area and operating phase. Set slow to 0 at or above the local 10th speed percentile and 1 at or below the 1st percentile, with linear scaling in between. Calculate raw indirectness as 1 minus straight-line displacement divided by distance travelled. Convert indirectness to a 0–1 score against comparable local tracks. Score stationary windows through speed alone.
+
+  Score = 100 × (0.65 × slow + 0.35 × indirectness)
+
+Use separate baselines for open-water transit, port approaches, and anchoring. Fishing behaviour is evaluated by the exemption above. Record median speed, its comparison group, and the track’s direct and travelled distances.
+Source: https://www.navcen.uscg.gov/ais-class-a-reports
+
+3. Ship-to-ship activity
+
+Align two vessels’ AIS tracks in time. Measure how long they stay close, their median separation, and their speeds. Group consecutive observations into one encounter for the pair. For a sustained offshore encounter, calculate:
+
+  Score = 100 × (0.50 × duration + 0.30 × closeness + 0.20 × low_speed)
+
+Scale each component from 0 to 1. Longer durations, closer separation, and lower speeds increase the score. Use Global Fishing Watch’s stronger-event reference: separation within 500 metres for at least two hours, median speed below 2 knots, and a location at least 10 kilometres from a coastal anchorage. Evaluate routine tug, pilot, and anchorage activity in its own context. Record both vessel IDs, the encounter period, separation, and speeds.
+Source: https://globalfishingwatch.org/faqs/what-is-a-vessel-encounter/
+
+4. Deviation from previous paths
+
+Build one or more route corridors from earlier trips on the same itinerary and in the same direction. For the nearest plausible route, calculate distance_ratio as the vessel’s median distance from the route divided by the corridor’s historical 95th-percentile width.
+
+  Score = 100 × ramp(distance_ratio, 1, 3) × ramp(minutes_outside, 10, 45)
+
+Where there are too few previous trips for the vessel, use comparable vessels on the same itinerary and label the result “Peer baseline”. Mark the score unavailable if neither baseline is adequate. Record the route, the baseline used, the offset, and time outside the corridor.
+Source: https://doi.org/10.1016/j.ress.2024.110105
+
+5. First observed visit to an unusual region
+
+Define regions using sea areas or operational zones and count prior qualifying visits in the archive. first_observed_visit is 1 if the vessel has no earlier qualifying visit in adequately observed history, and 0 otherwise. peer_rarity is 0 when at least 10% of comparable vessels visit the region and 1 when 1% or fewer visit, with linear scaling in between.
+
+  Score = 100 × first_observed_visit × peer_rarity × ramp(minutes_in_region, 30, 120)
+
+Require enough vessel history and AIS coverage to judge novelty. Label the evidence “First observed visit” and record the lookback period, regional dwell time, and peer visitation rate.
+
+6. AIS versus satellite position
+
+At the Sentinel-1 acquisition time, interpolate the AIS position between reliable nearby reports. Match a radar detection to the vessel using timing, estimated vessel length, track continuity, and any competing candidates. For a credible match, use the measured separation and the combined radar, AIS, and interpolation uncertainty in the same distance units.
+
+  z = separation / combined_position_uncertainty
+  Score = 100 × ramp(z, 2, 5)
+
+If the scene did not cover the area, the AIS track cannot be reliably aligned, or the identity is ambiguous, mark the score unavailable. Keep unmatched radar detections as independent map observations until they can be linked to a vessel. Record the scene, acquisition time, separation, uncertainty, and match confidence.
+Sources:
+https://globalfishingwatch.org/platform-update/2024-may-data-download-portal-new-dataset-released-featuring-vessel-detections-from-sentinel-1-sar/
+https://www.emsa.europa.eu/combined-maritime-data-menu/consultation-meetings-documents/373-faq-cms-added-value/3642-the-system-reports-an-uncorrelated-vessel-but-when-the-ais-layer-is-superimposed-there-is-a-reporting-vessel-next-to-it-is-this-the-same-vessel.html
+
+7. Implausible manoeuvres
+
+Measure turn rate with valid AIS ROT or changes in true heading over time. Measure turning radius from consecutive track positions and divide it by ship length. Measure implied speed from distance between reliable positions divided by elapsed time. Compare each measurement against vessels of similar type and length, at similar speeds and in a similar operating context.
+
+  Score = max(turn-rate anomaly, turning-radius anomaly, implied-speed anomaly)
+
+Calibrate each component to 0–100. A large vessel can score high for a modest heading change if the track implies an unusually tight turn for its size and speed. Treat isolated position jumps as track-quality flags. Use observed traffic to calibrate the thresholds. The IMO turning-circle criteria describe controlled trials.
+Source: https://wwwcdn.imo.org/localresources/en/KnowledgeCentre/IndexofIMOResolutions/MSCResolutions/MSC.137%2876%29.pdf
+
+Rollout and validation
+
+Start with low speed, ship-to-ship activity, and implausible manoeuvres on the current AIS archive. Add cable scores where route geometry supports them and satellite comparisons where Sentinel-1 and AIS overlap. Enable historical scores where prior coverage is sufficient. Tune thresholds on earlier traffic and evaluate false positives on later held-out days. Show measurements alongside every score, such as “7.2 km outside the usual route for 43 minutes”.

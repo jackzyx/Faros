@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dark ship heatmap</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body { height: 100%; margin: 0; font: 14px system-ui, sans-serif; }
+  #map { position: absolute; inset: 0 0 64px 0; }
+  #bar { position: absolute; left: 0; right: 0; bottom: 0; height: 64px; display: flex; gap: 12px; align-items: center;
+         padding: 0 14px; box-sizing: border-box; background: #14202b; color: #e8eef3; }
+  #bar select, #bar button { font: inherit; padding: 4px 8px; }
+  #time { flex: 1; }
+  #label { min-width: 430px; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="bar">
+  <select id="ship" aria-label="Dark ship"></select>
+  <button id="play">Play</button>
+  <input id="time" type="range" min="0" max="1" step="0.001" value="0" aria-label="Hours after the sighting">
+  <span id="label"></span>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="index.js"></script>
+<script>
+// A slider over the half-hourly pictures of one dark ship. Two pictures are on the map at
+// any moment and their opacity is mixed by how far the slider sits between them, so the
+// heatmap fades and grows instead of jumping.
+const map = L.map('map').setView([56.2, 10.5], 7);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap contributors' }).addTo(map);
+const pick = document.getElementById('ship'), time = document.getElementById('time'), label = document.getElementById('label');
+SHIPS.sort((a, b) => b.length - a.length).forEach((s, i) => pick.add(new Option(`${s.id}  (${s.length} m, bearing ${s.bearing})`, i)));
+time.max = HOURS.length - 1;
+let layers = [], marker = null, playing = null;
+
+function show() {
+  const x = +time.value, i = Math.floor(x), f = x - i;
+  layers.forEach((l, n) => l.setOpacity(n === i ? 1 - f : n === i + 1 ? f : 0));
+  const h = HOURS[i] + (i + 1 < HOURS.length ? f * (HOURS[i + 1] - HOURS[i]) : 0);
+  const still = STILL[i] + (i + 1 < STILL.length ? f * (STILL[i + 1] - STILL[i]) : 0);
+  label.textContent = h.toFixed(1) + ' hours after the sighting. Chance it is still at the spot: ' + Math.round(still * 100) + '%';
+}
+function load() {
+  const s = SHIPS[+pick.value];
+  layers.forEach(l => l.remove());
+  layers = HOURS.map((_, n) => L.imageOverlay(`${s.id}/${String(n).padStart(2, '0')}.png`, s.bounds, { opacity: 0 }).addTo(map));
+  if (marker) marker.remove();
+  marker = L.circleMarker([s.lat, s.lon], { radius: 6, color: '#000', weight: 2, fillColor: '#fff', fillOpacity: 1 }).addTo(map);
+  map.fitBounds(s.bounds);
+  show();
+}
+pick.onchange = load;
+time.oninput = show;
+document.getElementById('play').onclick = function () {
+  if (playing) { clearInterval(playing); playing = null; this.textContent = 'Play'; return; }
+  this.textContent = 'Pause';
+  playing = setInterval(() => { time.value = (+time.value + 0.03) % (HOURS.length - 1); show(); }, 30);
+};
+load();
+</script>
+</body>
+</html>

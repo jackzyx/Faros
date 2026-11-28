@@ -18,8 +18,14 @@ Tables in the file:
               it, the last radar sighting and its picture, the dark flag, and
               whether it is on the OpenSanctions watchlist
   positions   the AIS path: one position per ship every 5 minutes
-  sightings   every time the radar saw a ship: time, position, size, score,
-              nearest cable and the picture
+  sightings   every time the radar saw a ship: time, position, length
+              (radar_length_m; length_m is the CNN's own shorter estimate),
+              the best bearing and heading we can give it with their source
+              and confidence (bearing_deg, heading_deg, bearing_source,
+              bearing_confidence, heading_chance; see bearing.py), for a
+              matched ship its true course and speed from AIS at that moment
+              (ais_course_deg, ais_speed_kn), score, nearest cable and the
+              picture
   events      every stop, with the nearest port and cable
 
 Picture paths are relative to the output folder. The ships and sightings tables
@@ -30,15 +36,19 @@ It is built at the end of `python -m ai.run`, from the results of the scenes
 from __future__ import annotations
 
 import glob
+import json
 import os
 import sqlite3
 
 import numpy as np
 import pandas as pd
+import rasterio
 
 from preprocessing.ais.run import UTM, add_nearest_cable, load_cables
 
+from .bearing import best_bearing
 from .detect import dedupe
+from .shape import measure
 
 AIS_REACH_KM = 60  # how far from the coast the shore AIS receivers are reliably heard
 
@@ -61,7 +71,12 @@ def load_sightings(scenes_root: str, dataset: str) -> pd.DataFrame:
         scene = os.path.basename(os.path.dirname(f))
         for k in ("crop_png", "crop_tif"):
             d[k.replace("crop", "picture")] = "scenes/" + scene + "/" + d[k]
-        parts.append(d)
+        with open(os.path.join(os.path.dirname(f), "scene_meta.json")) as fh:
+            d["track_deg"] = json.load(fh)["platform_heading"] % 180  # the line the satellite flies along
+        # for a matched ship: its true course and speed from AIS at the moment of the picture
+        ais = pd.read_csv(os.path.join(os.path.dirname(f), "ais_positions.csv"))
+        ais = ais.rename(columns={"cog": "ais_course_deg", "sog": "ais_speed_kn"})[["mmsi", "ais_course_deg", "ais_speed_kn"]]
+        parts.append(d.merge(ais.round(1), on="mmsi", how="left") if len(ais) else d)
     parts = [d for d in parts if len(d)]
     if not parts:
         return pd.DataFrame()
@@ -72,7 +87,21 @@ def load_sightings(scenes_root: str, dataset: str) -> pd.DataFrame:
     s["ship_id"] = [str(int(m)) if st == "matched" else f"radar-{i}"
                     for m, st, i in zip(s["mmsi"], s["status"], s["detection_id"])]
     s = add_nearest_cable(s, load_cables(dataset))
-    return s[["ship_id", "detection_id", "scene_id", "time_utc", "lat", "lon", "length_m", "confidence", "is_vessel",
+
+    # size and bearing of each ship, measured in its radar cut-out (see shape.py)
+    shapes = []
+    for r in s.itertuples():
+        with rasterio.open(os.path.join(os.path.dirname(scenes_root), r.picture_tif)) as f:
+            shapes.append(measure(f.read(1), f.read(2), r.length_m))
+    s[["radar_length_m", "picture_bearing_deg", "picture_heading_deg"]] = np.round(np.array(shapes, dtype=float), 1)
+    # a bearing that lies along the satellite's flight path may be radar smear and not the hull
+    off = np.abs((s["picture_bearing_deg"] - s["track_deg"] + 90) % 180 - 90)
+    s["bearing_along_track"] = (off <= 20).where(s["picture_bearing_deg"].notna())
+    for k in ("ais_course_deg", "ais_speed_kn"):
+        if k not in s:
+            s[k] = np.nan
+    return s[["ship_id", "detection_id", "scene_id", "time_utc", "lat", "lon", "radar_length_m", "picture_bearing_deg",
+              "picture_heading_deg", "bearing_along_track", "ais_course_deg", "ais_speed_kn", "length_m", "confidence", "is_vessel",
               "is_fishing", "status", "mmsi", "ship_name", "ship_type", "ais_length", "match_distance_m",
               "nearest_ais_m", "nearest_ais_name", "cable", "cable_kind", "cable_km", "picture_png", "picture_tif"]]
 
@@ -113,6 +142,7 @@ def build_ship_list(output: str, dataset: str) -> str | None:
     if len(sightings):
         sightings["shore_km"] = shore_distance_km(sightings, dataset)
         sightings.loc[(sightings["status"] == "dark") & (sightings["shore_km"] > AIS_REACH_KM), "status"] = "unconfirmed"
+        sightings = best_bearing(sightings, positions)  # the best bearing and heading for each sighting (bearing.py)
 
     # AIS ships: add their stops and their radar sightings
     stops = events.groupby("ship_id").agg(stops=("hours", "size"), stops_near_cable=("near_cable", "sum"))
@@ -121,7 +151,7 @@ def build_ship_list(output: str, dataset: str) -> str | None:
     if len(seen):
         last = seen.sort_values("time_utc").groupby("ship_id").agg(
             sightings=("time_utc", "size"), last_s1_time=("time_utc", "last"), last_s1_lat=("lat", "last"),
-            last_s1_lon=("lon", "last"), last_s1_picture=("picture_png", "last"), radar_length=("length_m", "median"),
+            last_s1_lon=("lon", "last"), last_s1_picture=("picture_png", "last"), radar_length=("radar_length_m", "median"),
             name_seen=("ship_name", "last"), type_seen=("ship_type", "last"), length_seen=("ais_length", "last"))
         ships = ships.merge(last, on="ship_id", how="outer")  # outer: a matched ship just outside the area still counts
         ships["mmsi"] = ships["mmsi"].fillna(pd.to_numeric(ships["ship_id"], errors="coerce"))
@@ -137,7 +167,10 @@ def build_ship_list(output: str, dataset: str) -> str | None:
         alone = pd.DataFrame(dict(
             ship_id=alone["ship_id"], kind=alone["status"], dark=(alone["status"] == "dark").astype(int), sightings=1,
             last_s1_time=alone["time_utc"], last_s1_lat=alone["lat"], last_s1_lon=alone["lon"],
-            last_s1_picture=alone["picture_png"], radar_length=alone["length_m"], is_fishing=alone["is_fishing"],
+            last_s1_picture=alone["picture_png"], radar_length=alone["radar_length_m"],
+            bearing_deg=alone["bearing_deg"], heading_deg=alone["heading_deg"], heading_chance=alone["heading_chance"],
+            bearing_source=alone["bearing_source"], bearing_confidence=alone["bearing_confidence"],
+            is_fishing=alone["is_fishing"],
             confidence=alone["confidence"], cable=alone["cable"], cable_km=alone["cable_km"],
             shore_km=alone["shore_km"],
             nearest_ais_km=(alone["nearest_ais_m"] / 1000).round(1), nearest_ais_name=alone["nearest_ais_name"]))

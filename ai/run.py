@@ -48,6 +48,9 @@ from preprocessing.sentinel1.run import default_dataset
 from .detect import detect_scene
 from .geo import SceneGeo
 from .match import footprint_from_meta, load_infrastructure, load_windfarms, match_scene, write_match_outputs
+from .export import export_frontend
+from .heatmap import build_heatmap
+from .reach import build_reach
 from .ships import build_ship_list
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -120,7 +123,11 @@ def main():
 
     if args.method == "cnn":
         print("\n=== Ship list")
-        build_ship_list(os.path.dirname(os.path.abspath(args.scenes)), args.dataset)
+        output = os.path.dirname(os.path.abspath(args.scenes))
+        if build_ship_list(output, args.dataset):
+            build_reach(output, args.dataset)    # the sea each dark ship could reach in 5 and 10 hours (reach.py)
+            build_heatmap(output, args.dataset)  # where inside that area it most likely is (heatmap.py)
+            export_frontend(output, args.dataset)  # everything the frontend needs, in one folder (export.py)
     if failed:
         raise SystemExit(f"\n{len(failed)} of {len(scenes)} scenes failed:\n  " + "\n  ".join(failed))
 

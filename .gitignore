@@ -39,3 +39,7 @@ __pycache__/
 Thumbs.db
 desktop.ini
 *.stackdump
+
+# The one data file we do commit: the hand-over package for the frontend.
+# It must stay under GitHub's 100 MB limit for a single file.
+!geoguard_frontend.zip

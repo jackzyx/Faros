@@ -1,15 +1,21 @@
-# Data: never committed
+﻿# Data: never committed
 dataset/
 data/dataset/
 
 # Sentinel-1 scenes, outputs, model weights
+output/
+*.sqlite
 *.SAFE/
 *.zip
 *.part
 *.tif
 *.pth
 weights/
+ai/sar_vessel_detect/
 s1_out/
+
+# Installers (ESA SNAP is about 1 GB)
+*.exe
 
 # Claude
 CLAUDE.md

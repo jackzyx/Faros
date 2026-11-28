@@ -1,0 +1,131 @@
+<graph id="s1_grd_to_db">
+  <version>1.0</version>
+
+  <!--
+    The recipe snap.py hands to ESA SNAP (gpt.exe). It turns one raw Sentinel-1
+    IW GRD scene into calibrated, noise-cleaned, map-placed brightness in dB.
+    The steps and their order follow the standard Sentinel-1 GRD workflow, which
+    is how the xView3 training images were made.
+
+    snap.py fills in the ${...} values:
+      input       the scene (.zip or .SAFE)
+      output      where SNAP writes its result (a .dim file plus a .data folder)
+      bands       Sigma0_VV,Sigma0_VH (or only one of them)
+      region      the area to keep, as a WKT polygon in lon/lat
+      crs         the UTM zone, for example EPSG:32632
+      resolution  pixel size in metres (10)
+      half_pixel  half of that (5). It makes pixel edges fall on whole multiples
+                  of the pixel size, the same grid calibrate.py uses.
+  -->
+
+  <node id="Read">
+    <operator>Read</operator>
+    <sources/>
+    <parameters>
+      <file>${input}</file>
+    </parameters>
+  </node>
+
+  <!-- 1. Use the precise satellite position (downloaded once, then cached).
+          If the download fails, carry on with the position stored in the scene. -->
+  <node id="Apply-Orbit-File">
+    <operator>Apply-Orbit-File</operator>
+    <sources>
+      <sourceProduct refid="Read"/>
+    </sources>
+    <parameters>
+      <orbitType>Sentinel Precise (Auto Download)</orbitType>
+      <polyDegree>3</polyDegree>
+      <continueOnFail>true</continueOnFail>
+    </parameters>
+  </node>
+
+  <!-- 2. Subtract the receiver's own noise. -->
+  <node id="ThermalNoiseRemoval">
+    <operator>ThermalNoiseRemoval</operator>
+    <sources>
+      <sourceProduct refid="Apply-Orbit-File"/>
+    </sources>
+    <parameters>
+      <removeThermalNoise>true</removeThermalNoise>
+    </parameters>
+  </node>
+
+  <!-- 3. Blank the noisy strip along the edges of the image. -->
+  <node id="Remove-GRD-Border-Noise">
+    <operator>Remove-GRD-Border-Noise</operator>
+    <sources>
+      <sourceProduct refid="ThermalNoiseRemoval"/>
+    </sources>
+    <parameters>
+      <borderLimit>500</borderLimit>
+      <trimThreshold>0.5</trimThreshold>
+    </parameters>
+  </node>
+
+  <!-- 4. Raw numbers to real radar brightness (sigma0). -->
+  <node id="Calibration">
+    <operator>Calibration</operator>
+    <sources>
+      <sourceProduct refid="Remove-GRD-Border-Noise"/>
+    </sources>
+    <parameters>
+      <outputSigmaBand>true</outputSigmaBand>
+    </parameters>
+  </node>
+
+  <!-- Keep only the area asked for (the whole scene when no bbox is given). -->
+  <node id="Subset">
+    <operator>Subset</operator>
+    <sources>
+      <sourceProduct refid="Calibration"/>
+    </sources>
+    <parameters>
+      <geoRegion>${region}</geoRegion>
+      <copyMetadata>true</copyMetadata>
+    </parameters>
+  </node>
+
+  <!-- 5. Place the image on a north-up UTM map with square pixels.
+          nodataValueAtSea must be false: the default blanks the sea, which is
+          the part we want. -->
+  <node id="Terrain-Correction">
+    <operator>Terrain-Correction</operator>
+    <sources>
+      <sourceProduct refid="Subset"/>
+    </sources>
+    <parameters>
+      <sourceBands>${bands}</sourceBands>
+      <demName>Copernicus 30m Global DEM</demName>
+      <demResamplingMethod>BILINEAR_INTERPOLATION</demResamplingMethod>
+      <imgResamplingMethod>BILINEAR_INTERPOLATION</imgResamplingMethod>
+      <pixelSpacingInMeter>${resolution}</pixelSpacingInMeter>
+      <mapProjection>${crs}</mapProjection>
+      <alignToStandardGrid>true</alignToStandardGrid>
+      <standardGridOriginX>${half_pixel}</standardGridOriginX>
+      <standardGridOriginY>${half_pixel}</standardGridOriginY>
+      <nodataValueAtSea>false</nodataValueAtSea>
+      <saveSelectedSourceBand>true</saveSelectedSourceBand>
+    </parameters>
+  </node>
+
+  <!-- 6. Brightness to decibels. -->
+  <node id="LinearToFromdB">
+    <operator>LinearToFromdB</operator>
+    <sources>
+      <sourceProduct refid="Terrain-Correction"/>
+    </sources>
+    <parameters/>
+  </node>
+
+  <node id="Write">
+    <operator>Write</operator>
+    <sources>
+      <sourceProduct refid="LinearToFromdB"/>
+    </sources>
+    <parameters>
+      <file>${output}</file>
+      <formatName>BEAM-DIMAP</formatName>
+    </parameters>
+  </node>
+</graph>

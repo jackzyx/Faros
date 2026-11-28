@@ -7,9 +7,6 @@ A GRD product contains, per polarisation (VV and VH):
   annotation/calibration/noise-*.xml         thermal noise to subtract
 
 This file only reads. The maths that uses these tables is in calibrate.py.
-
-Quick check (prints date, size and bands):
-  python preprocessing\\sentinel1\\safe.py C:\\path\\to\\scene.zip
 """
 from __future__ import annotations
 
@@ -245,13 +242,3 @@ def load_scene(path: str, pols=("vv", "vh")) -> Scene:
         gcp_slant_range=g("slantRangeTime") * 299792458.0 / 2.0,
         orbit_speed=float(np.mean(vel)) if vel else 7600.0,
     )
-
-
-# Quick check: run this file on a scene zip to print what was read.
-if __name__ == "__main__":
-    import sys
-    s = load_scene(sys.argv[1])
-    print(s.product_id)
-    print(f"{s.mission} {s.pass_direction}, {s.start:%Y-%m-%d %H:%M:%S} to {s.stop:%H:%M:%S} UTC")
-    print(f"{s.width} x {s.height} px, bands: {', '.join(p.upper() for p in s.bands)}, {len(s.gcp_lat)} tie points")
-    print(f"lat {s.gcp_lat.min():.2f} to {s.gcp_lat.max():.2f}, lon {s.gcp_lon.min():.2f} to {s.gcp_lon.max():.2f}")

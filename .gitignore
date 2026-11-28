@@ -21,6 +21,9 @@ s1_out/
 CLAUDE.md
 .claude/
 
+# Planning notes kept only on this laptop
+docs/build_outline.md
+
 # Python
 .venv/
 __pycache__/

@@ -1,6 +1,12 @@
 """Where each dark ship is heading: probability maps inside its reach area.
 
-Two kinds of map per dark ship, on a 2 km grid of sea:
+The same maps are made for a ship with AIS whose signal fell silent inside
+coverage while it was sailing (risk.py: silences). They start at its last
+position, with its true length and course, and its own path is not used. If it
+was heard again, index.json says where and when: the answer the map can be
+checked against.
+
+Two kinds of map per ship, on a 2 km grid of sea:
 
   path      Which waters it will pass through in the next 10 hours. The value
             of a cell is the chance, in %, that the ship passes through it. It
@@ -42,14 +48,15 @@ Written at the end of `python -m ai.run`:
         point per 4 km cell, whose `heat` list holds its value (0 to 100) at
         every half hour from 0.5 to 10 hours. This is what a frontend heatmap
         layer reads; mixing two neighbouring values gives a smooth slider.
-  output\\heatmaps\\index.json  the ships, the time steps and, per time step, the
-        share of ships still at the sighting
+  output\\heatmaps\\index.json  the ships (with `why`: seen by radar with no AIS, or
+        AIS fell silent; and `time`, when the map starts), the time steps and, per
+        time step, the share of ships still at the sighting
   output\\heatmaps\\<ship_id>\\00.png ... 19.png   the location maps as smooth,
         transparent pictures, one every half hour from 0.5 to 10 hours, all on
         the same frame. A slider fades from one picture to the next.
   output\\heatmaps\\index.js    the ships, their picture corners and the time steps
   output\\heatmaps\\viewer.html a small page that plays the slider: open it in a browser
-  table `heatmap` in output\\geoguard.sqlite   one row per dark ship, for the
+  table `heatmap` in output\\geoguard.sqlite   one row per ship with a map, for the
         10-hour path: how many past ships it rests on, the chance of coming
         within about 2 km of a subsea cable (the grid is 2 km) and which cable
         is the likeliest, and the chance of passing through a protected sea
@@ -78,9 +85,10 @@ from shapely.geometry import shape
 from shapely.ops import unary_union
 from skimage.graph import MCP_Geometric
 
-from preprocessing.ais.run import UTM, load_cables
+from preprocessing.ais.run import UTM, add_nearest_cable, load_cables
 
 from .reach import AROUND, CELL, SIZES, sea_grid, speeds_by_size
+from .risk import prepare, silences
 
 TIMES = np.arange(0.5, 10.5, 0.5)                  # the location maps: one every half hour, up to 10 hours
 WINDOW = 10                                        # the path map covers this many hours
@@ -173,12 +181,24 @@ def _frames(sailing: list, spot: np.ndarray, extent: np.ndarray, grid, folder: s
     return [[round(lat[0], 5), round(lon[0], 5)], [round(lat[1], 5), round(lon[1], 5)]]
 
 
-# Build the maps of all dark ships. Returns the folder they were written to.
+# Build the maps of all dark ships and of the ships whose AIS fell silent. Returns the folder they were written to.
 def build_heatmap(output: str, dataset: str) -> str | None:
     con = sqlite3.connect(os.path.join(output, "geoguard.sqlite"))
-    dark = pd.read_sql("select ship_id, last_s1_lat lat, last_s1_lon lon, radar_length, heading_deg, heading_chance, "
-                       "bearing_confidence, cable, cable_km from ships where dark = 1", con)
-    if dark.empty:
+    starts = pd.read_sql("select ship_id, last_s1_time time, last_s1_lat lat, last_s1_lon lon, radar_length, heading_deg, heading_chance, "
+                         "bearing_confidence, cable, cable_km from ships where dark = 1", con).assign(why="no AIS: seen by radar")
+    cables = load_cables(dataset)
+    # A ship whose AIS fell silent inside coverage while it was sailing (risk.py: silences) gets the same maps,
+    # from its last position. There we know its length and its course. Its latest silence, if it had several.
+    quiet = silences(prepare(pd.read_sql("select ship_id, time, lat, lon, sog, cog, nav_status from positions", con),
+                             pd.read_sql("select * from ships", con), dataset)[0], dataset)
+    quiet = add_nearest_cable(quiet.sort_values("t").drop_duplicates("ship_id", keep="last"), cables)
+    stamp = "%Y-%m-%dT%H:%M:%SZ"
+    starts = pd.concat([starts, pd.DataFrame(dict(
+        ship_id=quiet["ship_id"], time=quiet["t"].dt.strftime(stamp), lat=quiet["lat"], lon=quiet["lon"], radar_length=quiet["length"],
+        heading_deg=quiet["cog"], heading_chance=1.0, bearing_confidence="high", cable=quiet["cable"], cable_km=quiet["cable_km"],
+        why="AIS fell silent", silent_hours=quiet["hours"].round(1), back_time=quiet["back_time"].dt.strftime(stamp),
+        back_lat=quiet["back_lat"], back_lon=quiet["back_lon"]))], ignore_index=True)
+    if starts.empty:
         con.close()
         return None
     to_m = Transformer.from_crs(4326, UTM, always_xy=True)
@@ -190,7 +210,6 @@ def build_heatmap(output: str, dataset: str) -> str | None:
     water = np.isfinite(cost)
     rr, cc = np.indices(cost.shape)
     gx, gy = grid.c + (cc + 0.5) * step_m, grid.f - (rr + 0.5) * step_m
-    cables = load_cables(dataset)
     cable_id = rasterize([(g.buffer(1000), i + 1) for i, g in enumerate(cables.geometry)], out_shape=cost.shape, transform=grid,
                          fill=0, dtype="int32", all_touched=True)
     areas = pd.concat([gpd.read_file(f, bbox=AROUND)[["geometry"]] for f in glob.glob(os.path.join(dataset, "fishing_restrictions", "*.geojson"))])
@@ -237,12 +256,13 @@ def build_heatmap(output: str, dataset: str) -> str | None:
 
     paths = MCP_Geometric(cost, fully_connected=True)
     wet = np.argwhere(water)
-    dx, dy = to_m.transform(dark["lon"].values, dark["lat"].values)
+    dx, dy = to_m.transform(starts["lon"].values, starts["lat"].values)
     nearby = tree.query_ball_point(np.column_stack([dx, dy]), 3000)
     folder = os.path.join(output, "heatmaps")
-    os.makedirs(folder, exist_ok=True)
+    shutil.rmtree(folder, ignore_errors=True)  # no maps left over from ships that are no longer on the list
+    os.makedirs(folder)
     table, index = [], []
-    for ship, x0, y0, idx in zip(dark.itertuples(), dx, dy, nearby):
+    for ship, x0, y0, idx in zip(starts.itertuples(), dx, dy, nearby):
         col, row = ~grid * (x0, y0)
         start = wet[np.argmin((wet[:, 0] - row) ** 2 + (wet[:, 1] - col) ** 2)]
         km = paths.find_costs([tuple(start)])[0] * STEP  # distance over water to every cell
@@ -263,6 +283,7 @@ def build_heatmap(output: str, dataset: str) -> str | None:
 
         # past ships at this spot: one entry per ship per 6 hours, weighted by which way they went
         e = pos.iloc[idx]
+        e = e[e["ship_id"] != ship.ship_id]  # a silent ship's own path would give the answer away
         e = e.assign(block=e["t"] // 21600).drop_duplicates(["ship_id", "block"])
         if (e["size"] == size).sum() >= 15:
             e = e[e["size"] == size]
@@ -316,7 +337,8 @@ def build_heatmap(output: str, dataset: str) -> str | None:
         if ship.cable_km <= 2:  # it was seen right at a cable
             cable_chance, likeliest, likeliest_chance = 1.0, ship.cable, 1.0
         area_chance = 1.0 if protected[tuple(start)] else share * in_area / max(total, 1e-9) + (1 - share) * (area_dir * along).sum()
-        table.append(dict(ship_id=ship.ship_id, past_ships=len(e), cable_chance=round(float(min(cable_chance, 1)), 2), likeliest_cable=likeliest,
+        table.append(dict(ship_id=ship.ship_id, why=ship.why, time=ship.time, lat=round(ship.lat, 5), lon=round(ship.lon, 5),
+                          past_ships=len(e), cable_chance=round(float(min(cable_chance, 1)), 2), likeliest_cable=likeliest,
                           likeliest_cable_chance=round(float(min(likeliest_chance, 1)), 2), protected_chance=round(float(min(area_chance, 1)), 2)))
 
         # ---- the location, hour by hour ----------------------------------------------------
@@ -340,8 +362,13 @@ def build_heatmap(output: str, dataset: str) -> str | None:
             if float(hours).is_integer():  # the bands are kept for whole hours; the pictures below cover every half hour
                 feats += [dict(kind="location", hours=int(hours), level=lv, area_km2=a, geometry=g) for lv, a, g in _bands(p / peak * 100, SPOT_LEVELS, grid)]
         spot = gaussian_filter(here.astype(float), 1.5)
-        index.append(dict(id=ship.ship_id, lat=round(ship.lat, 5), lon=round(ship.lon, 5), length=round(ship.radar_length), bearing=conf,
-                          bounds=_frames(sailing, spot / spot.max(), within, grid, os.path.join(folder, ship.ship_id))))
+        entry = dict(id=ship.ship_id, why=ship.why, time=ship.time, lat=round(ship.lat, 5), lon=round(ship.lon, 5), length=round(ship.radar_length),
+                     bearing=conf, bounds=_frames(sailing, spot / spot.max(), within, grid, os.path.join(folder, ship.ship_id)))
+        if ship.why == "AIS fell silent":  # how long it stayed silent, and where it was heard again (if it was): the answer to check the map against
+            entry["silent_hours"] = ship.silent_hours
+            if isinstance(ship.back_time, str):
+                entry.update(back_time=ship.back_time, back_lat=round(ship.back_lat, 5), back_lon=round(ship.back_lon, 5))
+        index.append(entry)
 
         gpd.GeoDataFrame(feats, crs=UTM).to_crs(4326).to_file(os.path.join(folder, f"{ship.ship_id}.geojson"), driver="GeoJSON", COORDINATE_PRECISION=4)
 
@@ -357,6 +384,7 @@ def build_heatmap(output: str, dataset: str) -> str | None:
     with open(os.path.join(folder, "index.json"), "w") as f:  # the same list as plain numbers
         json.dump(dict(hours=[float(t) for t in TIMES], still=[round(s, 3) for s in still], ships=index), f, indent=1)
     shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "heatmap_viewer.html"), os.path.join(folder, "viewer.html"))
-    print(f"    path and location maps for {len(dark)} dark ships -> {folder}")
+    print(f"    path and location maps for {int((starts['why'] != 'AIS fell silent').sum())} dark ships and "
+          f"{int((starts['why'] == 'AIS fell silent').sum())} ships whose AIS fell silent -> {folder}")
     print(f"    share of ships still at the same spot: {still[1]:.0%} after 1 hour, {still[-1]:.0%} after 10")
     return folder

@@ -23,7 +23,9 @@ What it adds to each scene folder:
 With --method cfar the same files get a cfar_ prefix.
 
 At the end it merges all scenes with the AIS paths (from `python -m preprocessing.ais.run`)
-into the unified ship list, output\\geoguard.sqlite. See ships.py for what is in it.
+into the unified ship list, output\\geoguard.sqlite (ships.py). On top of that list it builds the
+reach areas (reach.py) and heatmaps (heatmap.py) of the dark ships, the flags and risk scores of
+every ship (risk.py), and the folder for the frontend (export.py).
 
 The CNN needs PyTorch, the model code and its weights. None of them are in git:
   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
@@ -51,6 +53,7 @@ from .match import footprint_from_meta, load_infrastructure, load_windfarms, mat
 from .export import export_frontend
 from .heatmap import build_heatmap
 from .reach import build_reach
+from .risk import build_risk
 from .ships import build_ship_list
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -126,7 +129,8 @@ def main():
         output = os.path.dirname(os.path.abspath(args.scenes))
         if build_ship_list(output, args.dataset):
             build_reach(output, args.dataset)    # the sea each dark ship could reach in 5 and 10 hours (reach.py)
-            build_heatmap(output, args.dataset)  # where inside that area it most likely is (heatmap.py)
+            build_heatmap(output, args.dataset)  # where a dark or silent ship most likely is, hour by hour (heatmap.py)
+            build_risk(output, args.dataset)     # the flags and the risk scores of every ship (risk.py)
             export_frontend(output, args.dataset)  # everything the frontend needs, in one folder (export.py)
     if failed:
         raise SystemExit(f"\n{len(failed)} of {len(scenes)} scenes failed:\n  " + "\n  ".join(failed))

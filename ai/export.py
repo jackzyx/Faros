@@ -45,8 +45,8 @@ def export_frontend(output: str, dataset: str) -> str:
     for sub in ("pictures", "tracks", "heatmaps", "layers"):
         os.makedirs(os.path.join(out, sub))
     con = sqlite3.connect(os.path.join(output, "geoguard.sqlite"))
-    ships, sightings, positions, stops = (pd.read_sql(f"select * from {t}", con) for t in ("ships", "sightings", "positions", "events"))
-    risk = pd.read_sql("select * from heatmap", con)
+    ships, sightings, positions, stops, heat, scores, flags, timeline = (
+        pd.read_sql(f"select * from {t}", con) for t in ("ships", "sightings", "positions", "events", "heatmap", "risk", "flags", "risk_timeline"))
     con.close()
     positions["time"] = _iso(positions["time"])
     ships["first_seen"], ships["last_seen"] = _iso(ships["first_seen"]), _iso(ships["last_seen"])
@@ -67,7 +67,7 @@ def export_frontend(output: str, dataset: str) -> str:
             meta = json.load(fh)
         n = found.loc[meta["product_id"]] if meta["product_id"] in found.index else {}
         passes.append({"scene_id": meta["product_id"], "time": meta["start"][:19] + "Z",
-                       **{status: int(n.get(status, 0)) for status in ("matched", "dark", "unconfirmed")},
+                       **{status: int(n.get(status, 0)) for status in ("matched", "dark")},
                        "geometry": Polygon(meta["footprint_lonlat"]).intersection(eez)})
     gpd.GeoDataFrame(passes, crs=4326).to_file(os.path.join(out, "radar_passes.geojson"), driver="GeoJSON", COORDINATE_PRECISION=5)
 
@@ -77,8 +77,12 @@ def export_frontend(output: str, dataset: str) -> str:
         ships[col] = ships["ship_id"].map(last[col]).fillna(ships[radar])
     ships["picture"] = ("pictures/" + ships["last_s1_picture"].str.rsplit("/", n=1).str[-1]).where(ships["last_s1_picture"].notna())
     ships["has_track"] = ships["ship_id"].map(positions["ship_id"].value_counts()).fillna(0) > 1  # a path needs two positions
-    ships["has_heatmap"] = ships["ship_id"].isin(risk["ship_id"])
-    ships = ships.merge(risk, on="ship_id", how="left").drop(columns=["last_s1_picture"])  # for dark ships: the 10-hour cable and area chances
+    ships["has_heatmap"] = ships["ship_id"].isin(heat["ship_id"])
+    # for a ship with a heatmap: the 10-hour cable and area chances. For every ship with a flag: its scores (risk.py)
+    ships = ships.merge(heat.drop(columns=["why", "time", "lat", "lon"]), on="ship_id", how="left").drop(columns=["last_s1_picture"])
+    ships = ships.merge(scores, on="ship_id", how="left")
+    for name, table in (("risk", scores), ("flags", flags), ("risk_timeline", timeline)):  # the same as tables of their own
+        table.to_csv(os.path.join(out, name + ".csv"), index=False)
     ships.to_csv(os.path.join(out, "ships.csv"), index=False)
     _points(ships.dropna(subset=["lat", "lon"]), os.path.join(out, "ships.geojson"))
     _points(stops, os.path.join(out, "stops.geojson"))
@@ -95,9 +99,13 @@ def export_frontend(output: str, dataset: str) -> str:
     for f in glob.glob(os.path.join(output, "heatmaps", "*.geojson")) + [os.path.join(output, "heatmaps", "index.json")]:
         shutil.copy(f, os.path.join(out, "heatmaps"))
 
-    # the map layers: the work area, the cables, and the protected areas with their outlines smoothed to 100 m
+    # the map layers: the work area, the cables, the pipelines, the anchorages found by risk.py, and the
+    # protected areas with their outlines smoothed to 100 m
     shutil.copy(os.path.join(dataset, "eez", "denmark_eez.geojson"), os.path.join(out, "layers", "eez.geojson"))
-    load_cables(dataset).to_crs(4326).to_file(os.path.join(out, "layers", "cables.geojson"), driver="GeoJSON", COORDINATE_PRECISION=5)
+    shutil.copy(os.path.join(output, "anchorages.geojson"), os.path.join(out, "layers", "anchorages.geojson"))
+    lines = load_cables(dataset).to_crs(4326)
+    for name, part in (("cables", lines[lines["cable_kind"] != "pipeline"]), ("pipelines", lines[lines["cable_kind"] == "pipeline"])):
+        part.to_file(os.path.join(out, "layers", name + ".geojson"), driver="GeoJSON", COORDINATE_PRECISION=5)
     areas = []
     for name, column, kind in AREAS:
         g = gpd.read_file(os.path.join(dataset, "fishing_restrictions", name + ".geojson"), bbox=AROUND)

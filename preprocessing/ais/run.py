@@ -13,8 +13,9 @@ ships (Class A and B) inside the Danish EEZ, and writes to output\\ais\\ :
                   first and last time heard, and every name, call sign and
                   destination it broadcast (its identity history)
   events.csv      every stop: where, how long, the nearest port and the nearest
-                  subsea cable. near_cable marks a stop of 30 minutes or more
-                  within 5 km of a cable and not at a port.
+                  line on the seabed (telecom cable, power cable or pipeline).
+                  near_cable marks a stop of 30 minutes or more within 5 km of
+                  one and not at a port.
 
 Options:
   --days 2024-11-15 2024-11-19   first and last day (these are the default)
@@ -45,14 +46,20 @@ UTM = 32632  # metres, good for all Danish waters
 NEAR = shapely.box(3.0, 54.3, 17.0, 58.4)  # cables and ports are only needed around Danish waters
 
 
-# The subsea cables around Danish waters, telecom and power, in metres (UTM).
+# The lines on the seabed around Danish waters, in metres (UTM): telecom cables, power cables
+# and gas and oil pipelines. `cable` is the name of the line, `cable_kind` says which of the three.
 def load_cables(dataset: str) -> gpd.GeoDataFrame:
     cables = []
     for kind, f in (("telecom", os.path.join("cables", "telecom", "telegeography_cables.geojson")),
-                    ("power", os.path.join("cables", "power", "osm_submarine_power_cables.geojson"))):
+                    ("power", os.path.join("cables", "power", "osm_submarine_power_cables.geojson")),
+                    ("pipeline", os.path.join("infrastructure", "pipelines", "osm_submarine_pipelines.geojson"))):
         g = gpd.read_file(os.path.join(dataset, f), bbox=NEAR.bounds)
         g["geometry"] = g.geometry.intersection(NEAR)  # cut before projecting: far-away parts would project wrongly
-        g["cable"] = (g["name"] if "name" in g else pd.Series(index=g.index, dtype=object)).fillna(f"unnamed {kind} cable")
+        unnamed = f"unnamed {kind} cable"
+        if kind == "pipeline":  # gas and oil only, and not Nord Stream: blown up in 2022, it carried no gas in these days
+            g = g[g["substance"].isin(["gas", "oil"]) & ~g["operator"].fillna("").str.contains("Nord Stream")]
+            unnamed = "unnamed " + g["substance"] + " pipeline"
+        g["cable"] = (g["name"] if "name" in g else pd.Series(index=g.index, dtype=object)).fillna(unnamed)
         cables.append(g[~g.geometry.is_empty][["cable", "geometry"]].assign(cable_kind=kind).to_crs(UTM))
     return pd.concat(cables, ignore_index=True)
 
